@@ -1,0 +1,114 @@
+import numpy as np
+import time
+
+from normaliseringFUNC import (
+    importdata, DDMcurvefit, TCM,
+    optimizerPeakshaving, Simulation, optimizerSetTin,
+    plot_validation, plot_optimized, gridsearch,
+    plot_system_response, plot_system_effect_scaled
+)
+
+
+temp_variation = 
+
+# Timer
+start_time = time.time()
+
+# inställningar
+train = 168                # antal timmar träning
+prediction_horizon = 48    # horisontlängd (steg framåt)
+temp_set = 21.0 + 273.15   # börvärde
+mode = 0  # 0 = peakshaving, 1 = validering (utan optimering)
+
+filename = "filename"
+
+# Läs in rådata (MW i kolumn 5)
+data_raw, dates = importdata(filename, mode, start_row=250-train, end_row=970+prediction_horizon)
+# JAN = 6593 till 7357
+# OKT = 4350 till 5150
+# APR-MAJ (2025) = 250 till 970 (setpoint 21°C)
+
+# Spara originaldata i MW för plottning
+data_original = data_raw.copy()
+
+# Skapa kopia för MPC där systemeffekten normaliseras
+data_input = data_raw.copy()
+P_sys = data_input[:,5]
+P_min = np.min(P_sys)
+P_max = np.max(P_sys)
+P_norm = (P_sys - P_min) / (P_max - P_min)
+data_input[:,5] = P_norm  # normaliserad systemeffekt
+
+N = len(data_input)
+start = train
+end   = N - prediction_horizon
+
+for k in range(start, end):
+
+    # Träning
+    train_inputs = data_input[k-train:k, :5]
+
+    if (k == start) or ((k - start) % 24 == 0):
+        R0 = 1000 #startvärde gissning
+        Qpassive0 = 20000 #startvärde gissning
+        R, Qpassive = DDMcurvefit(train_inputs, R0, Qpassive0)
+
+        Tin = train_inputs[:, 4]
+        Tin_prev = np.zeros(train)
+        Tin_prev[0] = Tin[0]
+        Tin_prev[1:] = Tin[:-1]
+
+        train_inputsTCM = np.column_stack((train_inputs, Tin_prev))
+        tau = TCM(train_inputsTCM, train, 1000, 100000)
+        C = tau * R
+
+    # Horisont framåt
+    test_inputs = data_input[k:k+prediction_horizon+1, :]
+
+    # Optimering
+    if mode == 0:
+        if test_inputs[0,4] > temp_set + temp_variation:
+            Qopt, Topt = optimizerSetTin(test_inputs, R, Qpassive, C, temp_set)
+        else:
+            Qopt, Topt = optimizerPeakshaving(test_inputs, R, Qpassive, C, # om innertempen är högre än tillåtet komfortintervall
+                                              temp_variation, temp_set)
+    else:
+        Qopt, Topt = Simulation(test_inputs, R, Qpassive, C) # simulering istället för optimering
+
+    # MPC, använd första steget
+    data_input[k, 1] = Qopt[0]     # Q_SH(k)
+    data_input[k+1, 4] = Topt[1]   # Tin(k+1)
+
+# Extrahera optimerade profiler
+Q_SH_opt = data_input[train:, 1]
+T_in_opt = data_input[train:, 4]
+Q_TOT_opt = data_input[train:,1] + data_input[train:,2]
+
+E_opt = sum(Q_SH_opt) # energimängd för optimerade profil
+E_hist = sum(data_original[train:,1]) # energimängd historisk
+
+end_time = time.time()
+print("Time elapsed:", end_time - start_time)
+
+# Plotta
+if mode == 1:
+    plot_validation(data_original, dates ,R, Qpassive, C,
+                    train, prediction_horizon)
+
+if mode == 0:
+    
+    plot_optimized(data_original, data_input, dates,
+                   train, prediction_horizon, temp_set, temp_variation)
+
+    plot_system_response(data_original, data_input, dates,
+                         train, prediction_horizon)
+
+    plot_system_effect_scaled(data_original, data_input, dates,
+                              train, prediction_horizon)
+
+# jämför mean error för olika träningsperioder med horisont 48h
+train_values = [120, 168, 240, 336, 408]
+horizon_values = [48]
+
+df_meanerror = gridsearch(data_original, R, Qpassive, C,
+                          train_values, horizon_values)
