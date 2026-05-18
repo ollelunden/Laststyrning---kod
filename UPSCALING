@@ -1,0 +1,79 @@
+import numpy as np
+import matplotlib.pyplot as plt
+
+import normalisering as HS
+
+
+# Hämta data
+data_original = HS.data_original
+data_opt      = HS.data_input
+dates         = HS.dates
+train         = HS.train
+prediction_horizon = HS.prediction_horizon
+
+N = len(data_original)
+N_plot = N - prediction_horizon
+dates_plot = dates[train:N_plot]
+
+# Extrahera profiler
+Q_SH_hist = data_original[train:N_plot, 1]   
+Q_DHW     = data_original[train:N_plot, 2]   
+Q_SH_opt  = data_opt[train:N_plot, 1]        
+
+Q_tot_hist = Q_SH_hist + Q_DHW               
+Q_tot_opt  = Q_SH_opt  + Q_DHW               
+
+# Systemets historiska effekt inklusive huset
+P_sys_hist = data_original[train:N_plot, 5]   
+
+
+# Procentuell förändring i husets last
+eps = 1e-9 # Ej division med 0
+delta = (Q_tot_opt / (Q_tot_hist + eps)) - 1.0
+
+# Deltagandegrad
+house_share = 0.38  # 38% av systemets energimängd tillhör flerbostadshus
+
+participation_levels = {
+    "20%": 0.20,
+    "50%": 0.50,
+    "100%": 1.00
+}
+
+# Spara profiler
+P_sys_new_20 = None
+P_sys_new_50 = None
+P_sys_new_100 = None
+
+results = {}
+
+# Skala upp proportionellt
+for label, frac in participation_levels.items():
+
+    f = frac * house_share   # deltagandegrad * 38%
+
+    # Ny systemeffekt = historisk * (1 + f * procentuell förändring)
+    P_sys_new = P_sys_hist * (1 + f * delta)
+
+    results[label] = P_sys_new
+
+    if label == "20%":
+        P_sys_new_20 = P_sys_new
+    elif label == "50%":
+        P_sys_new_50 = P_sys_new
+    elif label == "100%":
+        P_sys_new_100 = P_sys_new
+
+# Plotta systemets effektkurva
+plt.figure(figsize=(16,6))
+plt.plot(dates_plot, P_sys_hist, label="Historisk systemeffekt", color="black")
+
+for label in results:
+    plt.plot(dates_plot, results[label], label=f"Systemeffekt ({label} deltagande)")
+
+plt.title("Systemets effektkurva: historisk vs deltagandegrad")
+plt.ylabel("MW")
+plt.legend()
+plt.grid(True)
+plt.xticks(rotation=45)
+plt.show()
